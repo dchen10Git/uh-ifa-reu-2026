@@ -1,9 +1,7 @@
-# On Midway: sbatch midway_script.sh   (sims from sim_ids_to_run.txt, split across the job array)
-# Locally (sims too long for Midway): python3 -W ignore run_sim.py --long --job-id 0 --n-jobs 1
-# Locally (everything in the ids file):  python3 -W ignore run_sim.py --all --job-id 0 --n-jobs 1
-# Flags: --job-id I --n-jobs N (REQUIRED: run slice I of N; --job-id 0 --n-jobs 1 = everything)
-#        --workers N (dask workers; default = SLURM CPUs, else all cores minus one)
-#        --ids-file FILE (sim_id list; default sim_ids_to_run.txt) | --long (run only sims > MAX_YEARS instead of <=)
+# Midway: sbatch midway_script.sh
+# Local: python3 -W ignore run_sim.py [--filtered | --all] --job-id 0 --n-jobs 1
+# --job-id I --n-jobs N (required): run slice I of N | --workers N: dask workers | --ids-file FILE: default sim_ids_to_run.txt
+# Default: sims passing do_not_run_sim and <= MAX_YEARS | --filtered: passing do_not_run_sim, any length | --all: no filter
 
 # === IMPORTS ===
 import argparse
@@ -22,7 +20,7 @@ logging.getLogger("distributed.comm.tcp").setLevel(logging.CRITICAL)
 
 import rebound_sims as reb_sims
 
-MAX_YEARS = 9e5 # sims longer than this are run locally, not on Midway
+MAX_YEARS = 9e5 # sims longer than this should be run locally, not on Midway
 
 # === UNIT CONVERSIONS ===
 AU = u.AU.to(u.cm) # cm per AU
@@ -65,17 +63,17 @@ def check_sim_exists(dataset_id, sim_id):
 def do_not_run_sim(dataset_id, sim_id, parameters):
     '''Returns True if we don't want the sim to be run.'''
    
-    # if sim_id < 1400: # Skip first 1400 sims (already done)
+    # if sim_id < 1400: # Skip first 1400 sims
     #     return True
 
-    # if parameters['m_em'] != 1e-1:
-    #     print(f"Sim {sim_id} has m_em = {parameters['m_em']}. Skipping...")
-    #     return
+    # if parameters['years'] > MAX_YEARS: # Skip sims that take too long
+    #     print(f"Sim {sim_id} will take longer than {MAX_YEARS/1000:.0f} kyr. Skipping...")
+    #     return True
 
-    if parameters['years'] > MAX_YEARS: # Skip sims that take too long
-        print(f"Sim {sim_id} will take longer than {MAX_YEARS/1000:.0f} kyr. Skipping...")
+    if parameters['m_em'] != 1e-6: # Only run m_em = 1e-6
+        print(f"Sim {sim_id} has m_em = {parameters['m_em']}. Skipping...")
         return True
-    
+
     # # Skip sims that already exist
     # if check_sim_exists(dataset_id, sim_id):
     #     print(f"Sim {sim_id} already exists. Skipping...")
@@ -173,14 +171,14 @@ def build_setup(sim_id):
 def sim_years(sim_id):
     return build_setup(sim_id)[2]
 
-def run_sim(dataset_id, sim_id, allow_long=False):
+def run_sim(dataset_id, sim_id, skip_filter=False):
     # Set where to save the data
     base_dir = Path.cwd()
     file_path = base_dir.parent / "sim_results" / f"dataset{dataset_id}" / f"sim{sim_id}.h5"
 
     rock_names, parameters, years, n_out = build_setup(sim_id)
 
-    if not allow_long and do_not_run_sim(dataset_id, sim_id, parameters):
+    if not skip_filter and do_not_run_sim(dataset_id, sim_id, parameters):
         return
 
     # Sim integration!
@@ -201,25 +199,26 @@ if __name__ == "__main__":
     parser.add_argument("--n-jobs", type=int, required=True, help="total number of slices")
     parser.add_argument("--workers", type=int, default=None,
                         help="number of dask workers (default: SLURM CPUs, else all local cores minus one)")
-    parser.add_argument("--long", action="store_true",
-                        help="run only the sims longer than MAX_YEARS (for local runs); default runs only the shorter ones")
+    parser.add_argument("--filtered", action="store_true",
+                        help="run the sims that pass do_not_run_sim at any length (default also requires <= MAX_YEARS)")
     parser.add_argument("--all", action="store_true", dest="run_all",
-                        help="run every sim in the ids file, short and long (for running everything locally)")
+                        help="run every sim in the ids file, ignoring all filters")
     args = parser.parse_args()
-    allow_long = args.long or args.run_all
 
-    # Select this job's sims: filter by length, sort longest-first, deal out round-robin
+    # Select this job's sims: apply the filter, sort longest-first, deal out round-robin
     # so every job gets a similar mix of long and short sims (sim length varies by ~1000x).
     sim_ids = np.unique(np.loadtxt(args.ids_file, dtype=int, ndmin=1))
     lengths = np.array([sim_years(s) for s in sim_ids])
     if args.run_all:
         keep = np.ones(len(sim_ids), dtype=bool)
     else:
-        keep = lengths > MAX_YEARS if args.long else lengths <= MAX_YEARS
+        keep = np.array([not do_not_run_sim(dataset_id, s, build_setup(s)[1]) for s in sim_ids])
+        if not args.filtered:
+            keep &= lengths <= MAX_YEARS
     sim_ids, lengths = sim_ids[keep], lengths[keep]
     order = np.argsort(-lengths, kind="stable")
     my_sims = [int(s) for s in sim_ids[order][args.job_id::args.n_jobs]]
-    which = "all lengths" if args.run_all else f"{'>' if args.long else '<='} {MAX_YEARS:.0e} yr"
+    which = "no filter" if args.run_all else ("filtered, any length" if args.filtered else f"filtered, <= {MAX_YEARS:.0e} yr")
     print(f"Job {args.job_id}/{args.n_jobs}: {len(my_sims)} of {len(sim_ids)} sims ({which})")
     if not my_sims:
         sys.exit(0)
@@ -249,7 +248,7 @@ if __name__ == "__main__":
     client = Client(cluster)
     
     # Priority keeps the longest sims starting first so they don't straggle at the end
-    futures = [client.submit(run_sim, dataset_id, sim_id, allow_long, priority=len(my_sims) - i)
+    futures = [client.submit(run_sim, dataset_id, sim_id, args.run_all, priority=len(my_sims) - i)
                for i, sim_id in enumerate(my_sims)]
     client.gather(futures)
 
