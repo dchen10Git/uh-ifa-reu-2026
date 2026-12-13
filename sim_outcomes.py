@@ -14,7 +14,7 @@ from functools import reduce
 
 import mmr_id
 import rebound_sims as reb_sims
-from param_grid_plots import plot_param_grid_multi, plot_param_grid_map
+from plot_param_grid import plot_param_grid_multi, plot_param_grid_map
 from accretion import *
 
 import sys
@@ -437,6 +437,66 @@ def get_ptsml_outcomes(dataset_id, sim_ids, snapshot=None):
         
     outcomes = pd.DataFrame(rows)
     return outcomes
+
+def get_final_masses(metadata, max_time=None):
+    """Final mass [M_earth] of every body, rebuilt from the raw collision log.
+    max_time is in yr (same units as the raw log). The raw log is used because
+    get_collision_log() rounds victim mass to 4 decimals, which zeroes 1e-6 and 1e-5 M_earth bodies."""
+    num_pl, num_em, num_ptsml = metadata['num_pl'], metadata['num_em'], metadata['num_ptsml']
+    names = (['planet b', 'planet c', 'planet d'][:num_pl]
+             + [f"embryo {i}" for i in range(num_em)]
+             + [f"ptsml {i}" for i in range(num_ptsml)])
+    mass = dict(zip(names, np.asarray(metadata['m_vals']) / m_earth))   # initial masses
+    for row in metadata['collision_log']:
+        if max_time is None or row['time'] <= max_time:
+            # victim mass already includes anything the victim had absorbed, so no recursion
+            mass[row['survivor']] += row['victim mass'] / m_earth
+    return mass
+
+
+def get_mass_outcomes(dataset_id, sim_ids, inner='planet b', outer='planet c', snapshot=-1):
+    """Mass-weighted analogue of embryos_between_planets + accretion summary (no resonance checks)."""
+    rows = []
+    base_dir = Path.cwd()
+    for sim_id in sim_ids:
+        file_path = base_dir.parent / f"sim_results/dataset{dataset_id}" / f"sim{sim_id}.h5"
+        try:
+            sim_data, metadata = reb_sims.load_simulation_run(file_path)
+        except FileNotFoundError:
+            continue
+
+        t_snap = sim_data[inner]["time"].iloc[snapshot]            # yr; same cutoff as the snapshot
+        log = [r for r in metadata['collision_log'] if r['time'] <= t_snap]
+        mass = get_final_masses(metadata, max_time=t_snap)
+        victims = {r['victim'] for r in log}
+        m_total = metadata['num_em']*metadata['m_em'] + metadata['num_ptsml']*metadata['m_ptsml']
+
+        a_in, a_out = sim_data[inner]['a'].iloc[snapshot], sim_data[outer]['a'].iloc[snapshot]
+        m_inside = m_other = m_lost = m_max_inside = 0.0
+        for name, df in sim_data.items():
+            if not (name.startswith('embryo') or name.startswith('ptsml')):
+                continue
+            a = df['a'].iloc[snapshot]
+            if np.isnan(a):
+                if name not in victims:          # removed from sim without being accreted
+                    m_lost += mass[name]
+                continue
+            if a_in*1.02 <= a <= a_out*0.98:     # same "between the planets" cut as before
+                m_inside += mass[name]
+                m_max_inside = max(m_max_inside, mass[name])
+            else:
+                m_other += mass[name]            # alive but scattered / interior
+        m_pl_gain = sum(r['victim mass'] for r in log if r['survivor'].startswith('planet')) / m_earth
+
+        rows.append({
+            "sim_id": sim_id,
+            "mass_inside (%)": 100*m_inside/m_total,
+            "mass_scattered (%)": 100*m_other/m_total,
+            "mass_accreted_by_planets (%)": 100*m_pl_gain/m_total,
+            "mass_lost (%)": 100*m_lost/m_total,
+            "max_mass_inside": m_max_inside,
+        })
+    return pd.DataFrame(rows)
 
 
 if __name__ == "__main__":

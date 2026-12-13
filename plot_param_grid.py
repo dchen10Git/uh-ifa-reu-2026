@@ -553,7 +553,7 @@ def plot_param_grid_multi(outcomes, value_col, label, facet_col="m_em",
             spine.set_color("black")
             spine.set_zorder(10)
 
-    fig.supxlabel(r"Surface density at 1 au $(\Sigma_{1\,\text{au}})$ $\left[\text{g cm}^{-2}\right]$", fontsize=11)
+    fig.supxlabel(r"Surface density at 1 au $(\Sigma_{1\,\text{au}})$ $\left[\text{g cm}^{-2}\right]$", fontsize=11, y=0.05) # move away from bottom
     fig.supylabel("Aspect ratio at 1 au $(h_0)$", fontsize=11, x=0.05)
 
     for idx in range(len(facet_vals), nrows * ncols):

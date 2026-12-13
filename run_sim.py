@@ -1,5 +1,6 @@
 # Midway: sbatch midway_script.sh
-# Local: python3 -W ignore run_sim.py [--filtered | --all] --job-id 0 --n-jobs 1
+# Local: python -W ignore run_sim.py [--filtered | --all] --job-id 0 --n-jobs 1
+# Note: Don't use python3 when running on Mac
 # --job-id I --n-jobs N (required): run slice I of N | --workers N: dask workers | --ids-file FILE: default sim_ids_to_run.txt
 # Default: sims passing do_not_run_sim and <= MAX_YEARS | --filtered: passing do_not_run_sim, any length | --all: no filter
 
@@ -70,10 +71,13 @@ def do_not_run_sim(dataset_id, sim_id, parameters):
     #     print(f"Sim {sim_id} will take longer than {MAX_YEARS/1000:.0f} kyr. Skipping...")
     #     return True
 
-    if parameters['m_em'] != 1e-6: # Only run m_em = 1e-6
-        print(f"Sim {sim_id} has m_em = {parameters['m_em']}. Skipping...")
-        return True
+    # if parameters['m_em'] != 1e-6: # Only run m_em = 1e-6
+    #     print(f"Sim {sim_id} has m_em = {parameters['m_em']}. Skipping...")
+    #     return True
 
+    if sim_id != 5580: # Only run sim 5580
+        return True
+    
     # # Skip sims that already exist
     # if check_sim_exists(dataset_id, sim_id):
     #     print(f"Sim {sim_id} already exists. Skipping...")
@@ -161,7 +165,7 @@ def build_setup(sim_id):
                   "years": years,
                   "integrator": 'trace',
                   "embryos_active": embryos_active,
-                  "end_when_no_ems": True,                     # if True, will end the sim when all embryos are accreted or ejected
+                  "end_when_no_ems": False,                     # if True, will end the sim when all embryos are accreted or ejected
                   "tau_dissipation": None,                      # set to None for no disk dissipation, or a number for disk dissipation timescale [yr] (e.g. tau_a)
                   "collisions": True,
                 }
